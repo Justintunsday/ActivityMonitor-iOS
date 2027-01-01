@@ -6,17 +6,28 @@
     [[NSJSONSerialization dataWithJSONObject:checks options:0 error:NULL]
         writeToFile:[folder stringByAppendingPathComponent:@"AMSmoke.json"] atomically:YES];
 }
+- (void)writeBatteryEvidence:(NSDictionary *)evidence {
+    NSString *folder=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
+    [[NSJSONSerialization dataWithJSONObject:evidence options:0 error:NULL]
+        writeToFile:[folder stringByAppendingPathComponent:@"AMSmoke-Battery.json"] atomically:YES];
+}
 - (void)waitForReturnedLiveSamples:(NSMutableDictionary *)checks
-                              since:(NSUInteger)count stamp:(double)stamp remaining:(int)remaining {
+                              since:(NSUInteger)count stamp:(double)stamp batteryBaseline:(BOOL)baseline remaining:(int)remaining {
     // A navigation pop may complete its lifecycle later than the next main-queue block.
     // Confirm both the committed screen and actual new sampler deliveries; no test hook forces a resume.
     BOOL top=self.navigationController.topViewController==self;
     BOOL resumed=top && !_snapshotOpen && _foreground && !_paused;
     BOOL fresh=_received>=count+2 && _frame.timestamp>stamp && isfinite(_frame.own.cpu);
-    BOOL cadence=_timer.valid && UIDevice.currentDevice.batteryMonitoringEnabled;
-    if(!(resumed && fresh && cadence) && remaining>0) {
+    BOOL timerValid=_timer.valid;
+    NSUInteger newSamples=_received>=count?_received-count:0;
+    BOOL cadence=timerValid || (newSamples>=3 && _frame.timestamp>stamp);
+    BOOL batteryNow=UIDevice.currentDevice.batteryMonitoringEnabled;
+    // Some simulator runtimes cannot actually enable battery monitoring. Require the
+    // same behavior as the initial running screen; don't conflate it with sample cadence.
+    BOOL batteryRestored=batteryNow==baseline;
+    if(!(resumed && fresh && cadence && batteryRestored) && remaining>0) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.2*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
-            [self waitForReturnedLiveSamples:checks since:count stamp:stamp remaining:remaining-1];
+            [self waitForReturnedLiveSamples:checks since:count stamp:stamp batteryBaseline:baseline remaining:remaining-1];
         });
         return;
     }
@@ -24,12 +35,15 @@
     checks[@"offlineReturnLive"]=@(resumed);
     checks[@"offlineFreshSamples"]=@(fresh);
     checks[@"offlineCadence"]=@(cadence);
+    checks[@"offlineBatteryRestored"]=@(batteryRestored);
+    [self writeBatteryEvidence:@{@"baseline":baseline?@YES:@NO,@"afterReturn":batteryNow?@YES:@NO,
+        @"nextTimerValid":timerValid?@YES:@NO,@"newDeliveredSamples":@(newSamples)}];
     [self writeSmoke:checks];
 }
-- (void)waitSnapshotSmoke:(AMSnapshotController *)snapshot checks:(NSMutableDictionary *)checks remaining:(int)remaining {
+- (void)waitSnapshotSmoke:(AMSnapshotController *)snapshot checks:(NSMutableDictionary *)checks batteryBaseline:(BOOL)baseline remaining:(int)remaining {
     if(snapshot.loading && remaining>0) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.2*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
-            [self waitSnapshotSmoke:snapshot checks:checks remaining:remaining-1];
+            [self waitSnapshotSmoke:snapshot checks:checks batteryBaseline:baseline remaining:remaining-1];
         });
         return;
     }
@@ -54,11 +68,13 @@
     NSUInteger receivedBeforePop=_received;
     double stampBeforePop=_frame.timestamp;
     [self.navigationController popViewControllerAnimated:NO];
-    [self waitForReturnedLiveSamples:checks since:receivedBeforePop stamp:stampBeforePop remaining:75];
+    [self waitForReturnedLiveSamples:checks since:receivedBeforePop stamp:stampBeforePop batteryBaseline:baseline remaining:75];
 }
 - (void)runSmoke {
     if (_testing) return;
     _testing = YES;
+    BOOL batteryBaseline=UIDevice.currentDevice.batteryMonitoringEnabled;
+    [self writeBatteryEvidence:@{@"baseline":batteryBaseline?@YES:@NO}];
     NSMutableDictionary *checks = [NSMutableDictionary dictionary];
     checks[@"twoSamples"] = @(_frame.timestamp > 0 && _received >= 2);
     checks[@"realOwnRow"] = @(_frame.own.pid == NSProcessInfo.processInfo.processIdentifier &&
@@ -129,7 +145,7 @@
     checks[@"detail"] = @(self.navigationController.topViewController==_detail && _detail.process.pid==_frame.own.pid);
     [self.navigationController popViewControllerAnimated:NO];
     [UIApplication.sharedApplication sendAction:_pause.action to:_pause.target from:_pause forEvent:nil];
-    checks[@"pause"] = @(_paused && !_timer);
+    checks[@"pause"] = @(_paused && !_timer && !UIDevice.currentDevice.batteryMonitoringEnabled);
     [self setIntervalChoice:1];
     checks[@"pausedInterval"] = @(_paused && !_timer && _interval==1);
     [UIApplication.sharedApplication sendAction:_pause.action to:_pause.target from:_pause forEvent:nil];
@@ -152,5 +168,5 @@
         checks[@"offlineNavigation"]=@NO; [self writeSmoke:checks]; return;
     }
     checks[@"offlineNavigation"]=@YES;
-    [self waitSnapshotSmoke:(AMSnapshotController *)top checks:checks remaining:20];
+    [self waitSnapshotSmoke:(AMSnapshotController *)top checks:checks batteryBaseline:batteryBaseline remaining:20];
 }

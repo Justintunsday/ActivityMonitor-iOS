@@ -43,6 +43,7 @@ if [[ ! -s "$data/Documents/AMSmoke.json" ]]; then
     exit 1
 fi
 cp "$data/Documents/AMSmoke.json" evidence/
+cp "$data/Documents/AMSmoke-Battery.json" evidence/
 if [[ -s "$data/Documents/Offline-Jetsam.png" ]]; then
     cp "$data/Documents/Offline-Jetsam.png" evidence/
 fi
@@ -56,7 +57,11 @@ from pathlib import Path
 import json
 checks = json.loads(Path('evidence/AMSmoke.json').read_text())
 print(json.dumps(checks, indent=2, sort_keys=True))
-assert len(checks)>=35 and all(v is True for v in checks.values())
+battery = json.loads(Path('evidence/AMSmoke-Battery.json').read_text())
+print("Battery state and cadence:", json.dumps(battery, sort_keys=True))
+assert len(checks)>=36 and all(v is True for v in checks.values())
+assert battery["baseline"] == battery["afterReturn"]
+assert battery["nextTimerValid"] or battery["newDeliveredSamples"] >= 3
 for f in ('Overview.png','Overview-Dark.png','Offline-Jetsam.png'):
     png = (Path('evidence')/f).read_bytes()
     assert png.startswith(b"\x89PNG") and len(png) > 10000
