@@ -6,6 +6,26 @@
     [[NSJSONSerialization dataWithJSONObject:checks options:0 error:NULL]
         writeToFile:[folder stringByAppendingPathComponent:@"AMSmoke.json"] atomically:YES];
 }
+- (void)waitForReturnedLiveSamples:(NSMutableDictionary *)checks
+                              since:(NSUInteger)count stamp:(double)stamp remaining:(int)remaining {
+    // A navigation pop may complete its lifecycle later than the next main-queue block.
+    // Confirm both the committed screen and actual new sampler deliveries; no test hook forces a resume.
+    BOOL top=self.navigationController.topViewController==self;
+    BOOL resumed=top && !_snapshotOpen && _foreground && !_paused;
+    BOOL fresh=_received>=count+2 && _frame.timestamp>stamp && isfinite(_frame.own.cpu);
+    BOOL cadence=_timer.valid && UIDevice.currentDevice.batteryMonitoringEnabled;
+    if(!(resumed && fresh && cadence) && remaining>0) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.2*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+            [self waitForReturnedLiveSamples:checks since:count stamp:stamp remaining:remaining-1];
+        });
+        return;
+    }
+    checks[@"offlineRootReturned"]=@(top);
+    checks[@"offlineReturnLive"]=@(resumed);
+    checks[@"offlineFreshSamples"]=@(fresh);
+    checks[@"offlineCadence"]=@(cadence);
+    [self writeSmoke:checks];
+}
 - (void)waitSnapshotSmoke:(AMSnapshotController *)snapshot checks:(NSMutableDictionary *)checks remaining:(int)remaining {
     if(snapshot.loading && remaining>0) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.2*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
@@ -31,11 +51,10 @@
     }];
     NSString *folder=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
     [UIImagePNGRepresentation(image) writeToFile:[folder stringByAppendingPathComponent:@"Offline-Jetsam.png"] atomically:YES];
+    NSUInteger receivedBeforePop=_received;
+    double stampBeforePop=_frame.timestamp;
     [self.navigationController popViewControllerAnimated:NO];
-    dispatch_async(dispatch_get_main_queue(),^{
-        checks[@"offlineReturnLive"]=@(!self->_snapshotOpen && self->_foreground && !self->_paused);
-        [self writeSmoke:checks];
-    });
+    [self waitForReturnedLiveSamples:checks since:receivedBeforePop stamp:stampBeforePop remaining:75];
 }
 - (void)runSmoke {
     if (_testing) return;

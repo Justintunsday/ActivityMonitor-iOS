@@ -10,7 +10,7 @@
 #define AM_SMOKE 0
 #endif
 
-@interface AMList : UITableViewController <UISearchBarDelegate, UIDocumentPickerDelegate>
+@interface AMList : UITableViewController <UISearchBarDelegate, UIDocumentPickerDelegate, UINavigationControllerDelegate>
 - (void)setForeground:(BOOL)value;
 @end
 
@@ -209,18 +209,28 @@
     picker.allowsMultipleSelection=NO; picker.delegate=self;
     [self presentViewController:picker animated:YES completion:nil];
 }
+- (void)resumeLiveIfReturned {
+    if(!_snapshotOpen || self.navigationController.topViewController!=self) return;
+    _snapshotOpen=NO;
+    [self restart];   // also honors pause and foreground state; idempotent on multiple UIKit callbacks.
+}
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self resumeLiveIfReturned];
+}
+- (void)navigationController:(UINavigationController *)navigationController
+       didShowViewController:(UIViewController *)viewController animated:(BOOL)animated {
+    // The navigation transition has committed, including after an interactive pop.
+    // A cancelled swipe leaves the snapshot on top and does not resume live reads.
+    if(viewController==self) [self resumeLiveIfReturned];
+}
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     if(_snapshotOpen || !urls.firstObject) return;
     _snapshotOpen=YES;
     [self restart]; // No live background sampling while browsing an offline report.
     AMSnapshotController *snapshot=[[AMSnapshotController alloc] initWithFile:urls.firstObject];
     __weak AMList *weak=self;
-    snapshot.onExit=^{
-        AMList *owner=weak;
-        if(!owner) return;
-        owner->_snapshotOpen=NO;
-        [owner restart];
-    };
+    snapshot.onExit=^{ [weak resumeLiveIfReturned]; };
     [self.navigationController pushViewController:snapshot animated:!AM_SMOKE];
 }
 - (void)setForeground:(BOOL)value {
@@ -383,7 +393,9 @@
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
     self.root = [AMList new];
-    self.window.rootViewController = [[UINavigationController alloc] initWithRootViewController:self.root];
+    UINavigationController *navigation=[[UINavigationController alloc] initWithRootViewController:self.root];
+    navigation.delegate=self.root;
+    self.window.rootViewController=navigation;
     self.window.tintColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
         return traits.userInterfaceStyle == UIUserInterfaceStyleDark
             ? [UIColor colorWithRed:0.36 green:0.89 blue:0.78 alpha:1]
