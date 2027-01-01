@@ -43,6 +43,9 @@ if [[ ! -s "$data/Documents/AMSmoke.json" ]]; then
     exit 1
 fi
 cp "$data/Documents/AMSmoke.json" evidence/
+if [[ -s "$data/Documents/Offline-Jetsam.png" ]]; then
+    cp "$data/Documents/Offline-Jetsam.png" evidence/
+fi
 sleep 4
 xcrun simctl io "$udid" screenshot evidence/Overview.png
 xcrun simctl ui "$udid" appearance dark
@@ -53,8 +56,8 @@ from pathlib import Path
 import json
 checks = json.loads(Path('evidence/AMSmoke.json').read_text())
 print(json.dumps(checks, indent=2, sort_keys=True))
-assert len(checks)>=25 and all(v is True for v in checks.values())
-for f in ('Overview.png','Overview-Dark.png'):
+assert len(checks)>=32 and all(v is True for v in checks.values())
+for f in ('Overview.png','Overview-Dark.png','Offline-Jetsam.png'):
     png = (Path('evidence')/f).read_bytes()
     assert png.startswith(b"\x89PNG") and len(png) > 10000
 print("PASS:",len(checks),"UIKit checks")

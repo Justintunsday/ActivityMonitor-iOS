@@ -20,18 +20,27 @@ xcrun --sdk macosx clang -fobjc-arc -O2 scripts/icon.m -framework Foundation -fr
 "$work/icon" "$app"
 xcrun --sdk "$sdk" clang -target "$target" -isysroot "$sdkroot" -Os -fmodules -Wall -Wextra \
     -Wno-unused-parameter -Werror=implicit-function-declaration -fobjc-arc -x objective-c \
-    ${flags[@]+"${flags[@]}"} Sources/AMMetrics.c Sources/*.m -framework Foundation -framework UIKit \
-    -framework QuartzCore -framework CoreGraphics -o "$app/ActivityMonitor"
+    ${flags[@]+"${flags[@]}"} Sources/*.c Sources/*.m -framework Foundation -framework UIKit \
+    -framework QuartzCore -framework CoreGraphics -framework UniformTypeIdentifiers -o "$app/ActivityMonitor"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict "$app"
 xcrun vtool -show-build "$app/ActivityMonitor"
 xcrun lipo -archs "$app/ActivityMonitor"
 printf '%s\n' "$app" > "$out/bundle.txt"
 if [[ "$mode" == device ]]; then
-  name='ActivityMonitor-0.1.0-b2-iOS16-arm64.ipa'
+  name='ActivityMonitor-0.1.0-b3-iOS16-arm64.ipa'
   (cd "$work" && COPYFILE_DISABLE=1 /usr/bin/zip -q -r -X "$name" Payload)
   mkdir -p dist
   mv "$work/$name" "dist/$name"
-  python3 Tests/package.py "dist/$name"
-  (cd dist && shasum -a 256 "$name" | tee SHA256SUMS)
+  rootless="$work/ActivityMonitorRootless.app"
+  ditto "$app" "$rootless"
+  plutil -replace CFBundleIdentifier -string io.github.justintunsday.ActivityMonitor.rootless "$rootless/Info.plist"
+  plutil -replace CFBundleDisplayName -string '活动监视器 JB' "$rootless/Info.plist"
+  plutil -replace CFBundleName -string ActivityMonitorRootless "$rootless/Info.plist"
+  codesign --force --sign - --timestamp=none "$rootless"
+  codesign --verify --strict "$rootless"
+  deb='ActivityMonitor-0.1.0-b3-iOS16-arm64-rootless.deb'
+  python3 scripts/rootless.py "$rootless" "dist/$deb"
+  python3 Tests/rootless.py "dist/$deb"
+  bash scripts/export-device.sh "dist/$name" "dist/$deb"
 fi

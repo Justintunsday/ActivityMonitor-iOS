@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-enum { AMMaxCores = 128, AMMaxProcesses = 2048 };
+enum { AMMaxCores = 128, AMMaxProcesses = 8192 };
 typedef struct { uint32_t user, system, nice, idle; } AMCore;
 typedef struct { size_t count; AMCore core[AMMaxCores]; } AMTicks;
 typedef struct { double busy, user, system; } AMLoad;

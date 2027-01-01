@@ -6,6 +6,7 @@
 #import <sys/socket.h>
 #import <string.h>
 #import <stdlib.h>
+#import <limits.h>
 #import <ifaddrs.h>
 #import <mach/mach.h>
 #import <mach/mach_time.h>
@@ -45,6 +46,48 @@ static AMUsageSource AMUsageFunction(void) {
 }
 #endif
 
+// Optional XNU libproc ABI. Only use the platform's already-loaded read-only entry
+// points; no private framework, privilege request, or alternative process context.
+// libproc.h: proc_listpids returns BYTES (not proc_listallpids's count).
+typedef int (*AMPIDListSource)(uint32_t,uint32_t,void *,int);
+typedef int (*AMNameSource)(int,void *,uint32_t);
+static AMPIDListSource AMPIDListFunction(void) {
+    static dispatch_once_t once; static AMPIDListSource fn;
+    dispatch_once(&once,^{ fn=(AMPIDListSource)dlsym(RTLD_DEFAULT,"proc_listpids"); });
+    return fn;
+}
+static AMNameSource AMNameFunction(void) {
+    static dispatch_once_t once; static AMNameSource fn;
+    dispatch_once(&once,^{ fn=(AMNameSource)dlsym(RTLD_DEFAULT,"proc_name"); });
+    return fn;
+}
+
+NSString *AMResourceDescription(AMProcess *row) {
+    switch(row.resourceState) {
+        case AMResourceRead: return @"可读取资源计数";
+        case AMResourceOwn: return @"本应用公共接口（部分指标）";
+        case AMResourceDenied: return [NSString stringWithFormat:@"资源读取被拒（%d）",row.resourceError];
+        case AMResourceGone: return @"进程已经退出或不可见";
+        case AMResourceError: return [NSString stringWithFormat:@"资源读取失败（%d）",row.resourceError];
+        default: return @"资源接口不可用";
+    }
+}
+BOOL AMSameProcess(AMProcess *a, AMProcess *b) {
+    if (!a||!b||a.pid!=b.pid) return NO;
+    if (a.own && b.own) return YES;
+    // If either common identity domain disagrees, never reuse a different process.
+    if (a.birth && b.birth && a.birth!=b.birth) return NO;
+    if (a.listBirth && b.listBirth && a.listBirth!=b.listBirth) return NO;
+    return (a.birth && b.birth) || (a.listBirth && b.listBirth);
+}
+
+static AMResourceState AMResourceErrorState(int error) {
+    if (error==EPERM || error==EACCES) return AMResourceDenied;
+    if (error==ESRCH || error==ENOENT) return AMResourceGone;
+    if (error==ENOSYS || error==ENOTSUP || error==EOPNOTSUPP) return AMResourceUnavailable;
+    return AMResourceError;
+}
+
 typedef struct {
     uint64_t birth, user, system, timeBase, reads, writes, wakeups;
     double time;
@@ -61,7 +104,10 @@ static bool AMReadCounters(AMProcess *row, AMCounters *out) {
 #if defined(RUSAGE_INFO_V2)
     AMUsageSource fn = AMUsageFunction();
     struct rusage_info_v2 usage = {0};
-    if (fn && fn(row.pid, RUSAGE_INFO_V2, (rusage_info_t *)&usage) == 0) {
+    errno=0;
+    int rc=fn?fn(row.pid,RUSAGE_INFO_V2,(rusage_info_t *)&usage):-1;
+    int error=fn?errno:ENOSYS;
+    if (rc==0) {
         c.birth = usage.ri_proc_start_abstime;
         c.user = usage.ri_user_time;
         c.system = usage.ri_system_time;
@@ -71,9 +117,12 @@ static bool AMReadCounters(AMProcess *row, AMCounters *out) {
         c.writes = usage.ri_diskio_byteswritten;
         c.wakeups = usage.ri_interrupt_wkups;
         row.footprint = (double)usage.ri_phys_footprint;
+        row.resourceState=AMResourceRead;
         *out = c;
         return true;
     }
+    row.resourceError=error;
+    row.resourceState=AMResourceErrorState(error);
 #endif
     if (!row.own) return false;
     // Fallback uses only our own process. Never mix clock domains across samples.
@@ -82,7 +131,9 @@ static bool AMReadCounters(AMProcess *row, AMCounters *out) {
     if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &size) == KERN_SUCCESS &&
         size >= TASK_VM_INFO_REV1_COUNT) row.footprint = (double)vm.phys_footprint;
     struct rusage ru = {0};
+    if (isfinite(row.footprint)) row.resourceState=AMResourceOwn;
     if (getrusage(RUSAGE_SELF, &ru) != 0) return false;
+    row.resourceState=AMResourceOwn;
     c.birth = 1; // self's process identity is constant over the lifetime of this app.
     c.user = AMMicros(ru.ru_utime);
     c.system = AMMicros(ru.ru_stime);
@@ -136,71 +187,151 @@ static NSDictionary<NSString *,NSArray<NSNumber *> *> *AMInterfaces(void) {
     return values;
 }
 
-static NSArray<AMProcess *> *AMVisibleRows(AMFrame *frame, BOOL *denied) {
-    AMProcess *mine = [AMProcess new];
-    mine.pid = getpid();
-    mine.own = YES;
-    mine.name = @"活动监视器";
-    frame.own = mine;
-    NSMutableArray *rows = [NSMutableArray arrayWithObject:mine];
-    frame.scope = @"仅本应用";
-    frame.limited = YES;
-#if !TARGET_OS_SIMULATOR && defined(KERN_PROC_ALL)
-    if (*denied) return rows;
-    // Ordinary, bounded read-only request. Do not retry a denial during this session.
-    const size_t maximum = 16U * 1024U * 1024U;
-    int query[] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
-    size_t bytes = 0;
-    if (sysctl(query, 4, NULL, &bytes, NULL, 0) != 0) {
-        *denied = (errno == EPERM || errno == EACCES);
-        return rows;
+static NSString *AMName(const char *chars,size_t available) {
+    size_t n=strnlen(chars,available);
+    NSString *name=[[NSString alloc] initWithBytes:chars length:n encoding:NSUTF8StringEncoding];
+    if (!name.length) return nil;
+    NSString *safe=[[name componentsSeparatedByCharactersInSet:NSCharacterSet.controlCharacterSet] componentsJoinedByString:@" "];
+    return [safe stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+static AMProcess *AMRow(int pid) {
+    AMProcess *row=[AMProcess new];
+    row.pid=pid;
+    row.name=@"名称不可读";
+    return row;
+}
+NSArray<AMProcess *> *AMMergeProcesses(AMProcess *own, NSArray<AMProcess *> *bsd,
+                                     NSArray<NSNumber *> *listed, BOOL *truncated) {
+    NSMutableDictionary<NSNumber *,AMProcess *> *unique=[NSMutableDictionary dictionary];
+    unique[@(own.pid)]=own;
+    for (AMProcess *row in bsd) {
+        if (row.pid<=0 || row.pid==own.pid) continue;
+        NSNumber *key=@(row.pid);
+        AMProcess *existing=unique[key];
+        if (existing) {
+            if (!existing.nameKnown && row.nameKnown) unique[key]=row;
+            continue;
+        }
+        if (unique.count>=AMMaxProcesses) { if(truncated)*truncated=YES; continue; }
+        unique[key]=row;
     }
-    if (!bytes || bytes > maximum) return rows;
-    size_t capacity = MIN(maximum, bytes + 64 * sizeof(struct kinfo_proc));
-    struct kinfo_proc *items = calloc(1, capacity);
-    if (!items) return rows;
-    size_t used = capacity;
-    if (sysctl(query, 4, items, &used, NULL, 0) != 0) {
-        *denied = (errno == EPERM || errno == EACCES);
-        free(items);
-        return rows;
+    for (NSNumber *pid in listed) {
+        if (pid.longLongValue<=0 || pid.longLongValue>INT_MAX || unique[pid]) continue;
+        if (unique.count>=AMMaxProcesses) { if(truncated)*truncated=YES; continue; }
+        unique[pid]=AMRow(pid.intValue);
     }
-    if (used > capacity || used % sizeof(*items)) { free(items); return rows; }
-    size_t count = used / sizeof(*items);
-    for (size_t i=0; i<count; ++i) {
-        if (rows.count >= AMMaxProcesses) { frame.scope = @"已达列表上限"; break; }
-        struct extern_proc *kp = &items[i].kp_proc;
-        if (kp->p_pid <= 0 || kp->p_pid == mine.pid) continue;
-        AMProcess *row = [AMProcess new];
-        row.pid = kp->p_pid;
-        row.birth = AMMicros(kp->p_starttime);
-        NSString *name = [[NSString alloc] initWithBytes:kp->p_comm
-                 length:strnlen(kp->p_comm, sizeof(kp->p_comm)) encoding:NSUTF8StringEncoding];
-        row.name = name.length ? name : @"未命名进程";
-        [rows addObject:row];
-    }
-    free(items);
-    if (rows.count > 1) {
-        frame.limited = NO;
-        if (rows.count < AMMaxProcesses) frame.scope = @"系统允许可见";
-    }
-#elif TARGET_OS_SIMULATOR
-    // A simulator can expose its Mac host. Never enumerate those processes.
-    frame.scope = @"模拟器 · 仅本应用";
-#endif
+    NSMutableArray *rows=[NSMutableArray arrayWithObject:own];
+    for (NSNumber *pid in [[unique allKeys] sortedArrayUsingSelector:@selector(compare:)])
+        if (pid.intValue!=own.pid) [rows addObject:unique[pid]];
     return rows;
 }
+#if !TARGET_OS_SIMULATOR
+#if defined(KERN_PROC_ALL)
+static int AMBSDList(void *context,void *buffer,size_t *bytes) {
+    int query[]={CTL_KERN,KERN_PROC,KERN_PROC_ALL,0};
+    return sysctl(query,4,buffer,bytes,NULL,0)==0 ? 0 : (errno?errno:EIO);
+}
+#endif
+static int AMLibprocList(void *context,void *buffer,size_t *bytes) {
+    AMPIDListSource fn=AMPIDListFunction();
+    if (!fn) return ENOSYS;
+    if (*bytes>INT_MAX) return EOVERFLOW;
+    errno=0;
+    // XNU proc_info.h: PROC_ALL_PIDS == 1. A zero-byte success has errno=0.
+    int n=fn(1U,0U,buffer,buffer?(int)*bytes:0);
+    if (n<0 || (n==0 && errno)) return errno?errno:EIO;
+    *bytes=(size_t)n;
+    return 0;
+}
+#endif
 
+typedef struct { BOOL stopped; AMListState state; int error; } AMListCache;
+static AMListResult AMCachedList(AMListCache *cache, AMListReader reader, size_t size,size_t maxBytes) {
+    if (cache->stopped) return (AMListResult){.state=cache->state,.error=cache->error};
+    AMListResult r=AMReadList(reader,NULL,size,maxBytes);
+    if (r.state==AMListDenied || r.state==AMListUnavailable)
+        *cache=(AMListCache){YES,r.state,r.error};
+    return r;
+}
+static NSString *AMListDescription(AMListResult r,NSUInteger uniqueCount) {
+    switch(r.state) {
+        case AMListRead:
+        case AMListEmpty: return [NSString stringWithFormat:@"成功 · %lu 个 PID%@",(unsigned long)uniqueCount,uniqueCount==0?@"（空列表）":@""];
+        case AMListDenied: return [NSString stringWithFormat:@"访问被拒 · errno %d",r.error];
+        case AMListLimited: return [NSString stringWithFormat:@"容量/重试上限 · %lu 个 PID",(unsigned long)uniqueCount];
+        case AMListError: return [NSString stringWithFormat:@"读取失败 · errno %d",r.error];
+        default: return @"平台接口不可用";
+    }
+}
+static NSArray<AMProcess *> *AMVisibleRows(AMFrame *frame,AMListCache *bsdCache,AMListCache *libCache) {
+    AMProcess *mine=AMRow(getpid());
+    mine.own=YES; mine.name=@"活动监视器"; mine.nameKnown=YES;
+    frame.own=mine;
+    frame.scope=@"仅本应用";
+    frame.limited=YES;
+#if TARGET_OS_SIMULATOR
+    // A simulator can expose its Mac host. Never enumerate host processes.
+    frame.scope=@"模拟器 · 仅本应用";
+    frame.listDiagnostics=@"模拟器：避免把 Mac 宿主进程误当作 iPhone 进程，实时列表只显示应用自身。";
+    return @[mine];
+#else
+    NSMutableArray<AMProcess *> *bsd=[NSMutableArray array];
+    NSMutableArray<NSNumber *> *listed=[NSMutableArray array];
+    NSMutableSet<NSNumber *> *bsdIDs=[NSMutableSet set];
+#if defined(KERN_PROC_ALL)
+    AMListResult first=AMCachedList(bsdCache,AMBSDList,sizeof(struct kinfo_proc),16U*1024U*1024U);
+    const struct kinfo_proc *items=first.records;
+    for(size_t i=0;i<first.count;i++) {
+        const struct extern_proc *kp=&items[i].kp_proc;
+        if(kp->p_pid<=0) continue;
+        NSNumber *pid=@(kp->p_pid);
+        if([bsdIDs containsObject:pid]) continue;
+        [bsdIDs addObject:pid];
+        if(kp->p_pid==mine.pid) continue;
+        AMProcess *row=AMRow(kp->p_pid);
+        row.listBirth=AMMicros(kp->p_starttime);
+        NSString *name=AMName(kp->p_comm,sizeof(kp->p_comm));
+        if(name.length) { row.name=name; row.nameKnown=YES; }
+        if(bsd.count<AMMaxProcesses) [bsd addObject:row];
+        else frame.truncated=YES;
+    }
+#else
+    AMListResult first={.state=AMListUnavailable};
+#endif
+    AMListResult second=AMCachedList(libCache,AMLibprocList,sizeof(int32_t),sizeof(int32_t)*AMMaxProcesses);
+    size_t n=AMUniquePIDs(second.records,second.count);
+    int32_t *pids=second.records;
+    for(size_t i=0;i<n;i++) [listed addObject:@(pids[i])];
+    BOOL capped=frame.truncated || first.state==AMListLimited || second.state==AMListLimited;
+    NSArray<AMProcess *> *rows=AMMergeProcesses(mine,bsd,listed,&capped);
+    frame.truncated=capped;
+    AMNameSource nameFn=AMNameFunction();
+    for(AMProcess *row in rows) {
+        if(row.nameKnown || !nameFn) continue;
+        char name[128]={0};
+        if(nameFn(row.pid,name,sizeof(name))>0) {
+            NSString *value=AMName(name,sizeof(name));
+            if(value.length) { row.name=value; row.nameKnown=YES; }
+        }
+    }
+    frame.limited=rows.count<=1;
+    if(!frame.limited) frame.scope=capped?@"可见进程（达到上限）":@"系统允许可见";
+    frame.listDiagnostics=[NSString stringWithFormat:@"sysctl：%@\nlibproc：%@\n两次独立读取已按 PID 合并，不代表权限外的进程也能列出。%@",
+        AMListDescription(first,bsdIDs.count),AMListDescription(second,n),capped?@"\n已达到容量上限，可能有遗漏。":@""];
+    AMFreeList(&first); AMFreeList(&second);
+    return rows;
+#endif
+}
 @implementation AMSampler {
     AMTicks _ticks;
-    BOOL _denied;
+    AMListCache _bsdCache,_libCache;
     NSDictionary<NSNumber *,NSValue *> *_previous;
     NSDictionary<NSString *,NSArray<NSNumber *> *> *_interfaces;
     double _networkTime;
 }
 - (void)reset {
     _ticks = (AMTicks){0};
-    _denied = NO;
+    _bsdCache=(AMListCache){0}; _libCache=(AMListCache){0};
     _previous = nil;
     _interfaces = nil;
     _networkTime = 0;
@@ -232,12 +363,17 @@ static NSArray<AMProcess *> *AMVisibleRows(AMFrame *frame, BOOL *denied) {
     _interfaces = ports;
     _networkTime = stamp;
 
-    NSArray *rows = AMVisibleRows(frame, &_denied);
+    NSArray<AMProcess *> *rows = AMVisibleRows(frame,&_bsdCache,&_libCache);
     NSMutableDictionary<NSNumber *,NSValue *> *next = [NSMutableDictionary dictionaryWithCapacity:rows.count];
     for (AMProcess *row in rows) {
+        if(row.nameKnown) frame.named++;
         AMCounters cur;
-        if (!AMReadCounters(row, &cur)) continue;
-        if (cur.birth) row.birth = cur.birth;
+        BOOL cached=AMReadCounters(row,&cur);
+        if(row.resourceState==AMResourceRead || row.resourceState==AMResourceOwn) frame.resources++;
+        if(row.resourceState==AMResourceDenied) frame.deniedResources++;
+        if(row.resourceState==AMResourceGone) frame.goneResources++;
+        if (!cached) continue;
+        if (cur.rich && cur.birth) row.birth=cur.birth;
         NSNumber *key = @(row.pid);
         NSValue *previous = _previous[key];
         if (previous) {

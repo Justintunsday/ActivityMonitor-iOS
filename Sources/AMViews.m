@@ -370,8 +370,10 @@ typedef struct { double first[5], second[5]; } AMPoint;
 }
 - (void)display:(AMProcess *)row page:(AMPage)page {
     _name.text = row.name;
-    _name.textColor = row.own ? AMTeal() : UIColor.labelColor;
-    _pid.text = [NSString stringWithFormat:@"PID %d%@",row.pid,row.own?@"  ·  本应用":@""];
+    _name.textColor = row.own ? AMTeal() : row.nameKnown?UIColor.labelColor:UIColor.secondaryLabelColor;
+    NSString *tag=row.own?@"  ·  本应用":row.resourceState==AMResourceDenied?@"  ·  指标被拒":
+                  row.resourceState==AMResourceRead?@"":@"  ·  指标不可用";
+    _pid.text = [NSString stringWithFormat:@"PID %d%@",row.pid,tag];
     _first.text = page==AMDisk ? AMSpeed(row.readRate) : AMPercent(row.cpu);
     _second.text = page==AMDisk ? AMSpeed(row.writeRate) : page==AMEnergy ? AMWakeups(row.wakeRate) : AMBytes(row.footprint);
     self.accessibilityLabel = [NSString stringWithFormat:@"%@，%@，%@ %@，%@ %@",row.name,_pid.text,
@@ -381,7 +383,7 @@ typedef struct { double first[5], second[5]; } AMPoint;
 @end
 
 @implementation AMDetails {
-    BOOL _missing;
+    BOOL _missing, _identityUnknown;
 }
 - (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
 - (void)viewDidLoad {
@@ -391,12 +393,12 @@ typedef struct { double first[5], second[5]; } AMPoint;
 }
 - (void)receiveFrame:(AMFrame *)frame {
     AMProcess *fresh = nil;
+    _identityUnknown=NO;
     for (AMProcess *row in frame.processes) {
-        if (row.pid == _process.pid && ((row.own && _process.own) ||
-            (row.birth && row.birth == _process.birth && [row.name isEqualToString:_process.name]))) {
-            fresh=row;
-            break;
-        }
+        if(row.pid!=_process.pid) continue;
+        if(AMSameProcess(row,_process)) fresh=row;
+        else _identityUnknown=YES;
+        break;
     }
     _missing = fresh==nil;
     if (fresh) _process = fresh;
@@ -405,10 +407,11 @@ typedef struct { double first[5], second[5]; } AMPoint;
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return section ? 5 : 2; }
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)section {
-    return section ? (_missing ? @"进程已退出或不再可见" : @"进程资源") : @"标识";
+    return section ? (_missing ? (_identityUnknown?@"PID 身份无法再次确认":@"进程已退出或不再可见") : @"进程资源") : @"标识";
 }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)section {
-    return section ? @"— 表示还没有足够的样本，或当前系统没有提供该指标。此监视器只读取统计信息，不能结束进程。" : nil;
+    return section ? @"— 表示还没有足够的样本，或当前系统没有提供该指标。此监视器只读取统计信息，不能结束进程。" :
+        [NSString stringWithFormat:@"资源状态：%@",_missing?@"无法确认当前进程":AMResourceDescription(_process)];
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"detail"];

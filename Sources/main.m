@@ -1,4 +1,6 @@
 #import "AMViews.h"
+#import "AMSnapshot.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <TargetConditionals.h>
 #import <math.h>
 
@@ -8,7 +10,7 @@
 #define AM_SMOKE 0
 #endif
 
-@interface AMList : UITableViewController <UISearchBarDelegate>
+@interface AMList : UITableViewController <UISearchBarDelegate, UIDocumentPickerDelegate>
 - (void)setForeground:(BOOL)value;
 @end
 
@@ -22,12 +24,13 @@
     NSTimer *_timer;
     NSArray<AMProcess *> *_rows;
     __weak AMDetails *_detail;
-    BOOL _foreground, _paused, _ascending, _searching;
+    BOOL _foreground, _paused, _ascending, _searching, _snapshotOpen;
     NSInteger _column;
     double _interval;
     NSUInteger _generation;
     UILabel *_count, *_foot;
-    UIView *_headers;
+    UIView *_headers, *_footer;
+    UIButton *_snapshotButton;
     NSArray<UIButton *> *_buttons;
 #if AM_SMOKE
     NSUInteger _received;
@@ -68,7 +71,15 @@
     _foot.adjustsFontSizeToFitWidth = YES;
     _foot.minimumScaleFactor = .82;
     _foot.accessibilityIdentifier = @"scope.note";
-    self.tableView.tableFooterView = _foot;
+    _footer=[[UIView alloc] initWithFrame:CGRectMake(0,0,self.tableView.bounds.size.width,112)];
+    [_footer addSubview:_foot];
+    _snapshotButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    _snapshotButton.titleLabel.font=[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    [_snapshotButton setTitle:@"导入离线 JetsamEvent…" forState:UIControlStateNormal];
+    [_snapshotButton addTarget:self action:@selector(chooseSnapshot) forControlEvents:UIControlEventTouchUpInside];
+    _snapshotButton.accessibilityIdentifier=@"jetsam.import";
+    [_footer addSubview:_snapshotButton];
+    self.tableView.tableFooterView = _footer;
     _search = [UISearchBar new];
     _search.delegate = self;
     _search.placeholder = @"进程名或 PID";
@@ -129,6 +140,12 @@
     [super viewDidLayoutSubviews];
     [self fitDashboard];
     CGFloat width = self.tableView.bounds.size.width;
+    if(fabs(_footer.bounds.size.width-width)>.5) {
+        _footer.frame=CGRectMake(0,0,width,112);
+        self.tableView.tableFooterView=_footer;
+    }
+    _foot.frame=CGRectMake(14,0,MAX(1,width-28),66);
+    _snapshotButton.frame=CGRectMake(14,66,MAX(1,width-28),44);
     CGFloat w = width - 51;
     _count.frame = CGRectMake(18,2,width-36,19);
     _buttons[0].frame = CGRectMake(18,18,w*.46,32);
@@ -161,13 +178,50 @@
     }
     UIAction *about = [UIAction actionWithTitle:@"数据范围与节能" image:[UIImage systemImageNamed:@"info.circle"]
                        identifier:nil handler:^(UIAction *a) { [weak showAbout]; }];
-    _options.menu = [UIMenu menuWithTitle:@"刷新频率" children:[choices arrayByAddingObject:about]];
+    UIAction *diagnostic=[UIAction actionWithTitle:@"实时访问诊断" image:[UIImage systemImageNamed:@"checklist"]
+        identifier:nil handler:^(UIAction *a){ [weak showDiagnostics]; }];
+    UIAction *snapshot=[UIAction actionWithTitle:@"导入离线快照" image:[UIImage systemImageNamed:@"doc.text.magnifyingglass"]
+        identifier:nil handler:^(UIAction *a){ [weak chooseSnapshot]; }];
+    _options.menu = [UIMenu menuWithTitle:@"监视器" children:[choices arrayByAddingObjectsFromArray:@[diagnostic,snapshot,about]]];
 }
 - (void)showAbout {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"关于采样"
         message:@"只显示系统允许本应用读取的数据。安装方式不代表可以查看其他进程。进程名可能被系统截短。\n\n速率取前后两次有效样本的变化量，计数重置或数据缺失时显示 —。电池电量不是能耗评分。\n\n低电量模式最短 5 秒，设备过热最短 10 秒。离开前台立即停采。历史仅保存在内存中，不上传。" preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:a animated:YES completion:nil];
+}
+- (void)showDiagnostics {
+    AMFrame *frame=_frame;
+    NSString *message=frame?[NSString stringWithFormat:@"%@\n\n显示 %lu 个进程（含自身）\n已读取名称 %lu；资源计数 %lu\n资源被拒 %lu；退出或不可见 %lu；其他缺失 %lu\n\n列表与各项资源权限独立。无权读取时保留 PID 和允许显示的短名，不伪造统计。",
+        frame.listDiagnostics?:@"列表状态未知",(unsigned long)frame.processes.count,(unsigned long)frame.named,
+        (unsigned long)frame.resources,(unsigned long)frame.deniedResources,(unsigned long)frame.goneResources,
+        (unsigned long)(frame.processes.count-MIN(frame.processes.count,frame.resources+frame.deniedResources+frame.goneResources))]:
+        @"尚未收到采样。请等待一次刷新。";
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"实时访问诊断" message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)chooseSnapshot {
+    if(_snapshotOpen || self.presentedViewController) return;
+    UTType *ips=[UTType typeWithFilenameExtension:@"ips"];
+    NSArray<UTType *> *types=ips?@[ips,UTTypeJSON,UTTypeData]:@[UTTypeJSON,UTTypeData];
+    UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:NO];
+    picker.allowsMultipleSelection=NO; picker.delegate=self;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    if(_snapshotOpen || !urls.firstObject) return;
+    _snapshotOpen=YES;
+    [self restart]; // No live background sampling while browsing an offline report.
+    AMSnapshotController *snapshot=[[AMSnapshotController alloc] initWithFile:urls.firstObject];
+    __weak AMList *weak=self;
+    snapshot.onExit=^{
+        AMList *owner=weak;
+        if(!owner) return;
+        owner->_snapshotOpen=NO;
+        [owner restart];
+    };
+    [self.navigationController pushViewController:snapshot animated:!AM_SMOKE];
 }
 - (void)setForeground:(BOOL)value {
     if (_foreground == value) return;
@@ -178,17 +232,17 @@
 - (void)restart {
     _generation++;
     [_timer invalidate]; _timer = nil;
-    BOOL running = _foreground && !_paused;
+    BOOL running = _foreground && !_paused && !_snapshotOpen;
     UIDevice.currentDevice.batteryMonitoringEnabled = running;
     AMSampler *sampler = _sampler;
     dispatch_async(_queue, ^{ [sampler reset]; });
     [_dashboard markGap];
-    [_dashboard display:_frame paused:_paused interval:[self effectiveInterval]];
+    [_dashboard display:_frame paused:(_paused || _snapshotOpen) interval:[self effectiveInterval]];
     if (running) [self poll];
 }
 // A one-shot timer scheduled after each response prevents a queue of stale samples.
 - (void)poll {
-    if (!_foreground || _paused) return;
+    if (!_foreground || _paused || _snapshotOpen) return;
     NSUInteger token = _generation;
     AMSampler *sampler = _sampler;
     __weak AMList *weak = self;
@@ -197,7 +251,7 @@
             AMFrame *frame = [sampler sample];
             dispatch_async(dispatch_get_main_queue(), ^{
                 AMList *owner = weak;
-                if (!owner || token != owner->_generation || owner->_paused || !owner->_foreground) return;
+                if (!owner || token != owner->_generation || owner->_paused || owner->_snapshotOpen || !owner->_foreground) return;
                 float level = UIDevice.currentDevice.batteryLevel;
                 frame.battery = level >= 0 && level <= 1 ? level*100.0 : NAN;
                 frame.batteryState = UIDevice.currentDevice.batteryState;
@@ -263,7 +317,7 @@
 - (void)refresh {
     if (!_dashboard) return;
     AMPage page = (AMPage)_dashboard.tabs.selectedSegmentIndex;
-    [_dashboard display:_frame paused:_paused interval:[self effectiveInterval]];
+    [_dashboard display:_frame paused:(_paused || _snapshotOpen) interval:[self effectiveInterval]];
     [self fitDashboard];
     NSString *query = [_search.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     NSMutableArray<AMProcess *> *filtered = [NSMutableArray array];
@@ -295,8 +349,9 @@
     }
     if (!_frame) _foot.text = @"";
     else if (!_rows.count) _foot.text = @"没有匹配的进程，可尝试名称或 PID。";
-    else if (_frame.limited) _foot.text = @"当前只显示活动监视器自身。\n系统未提供其他进程的可见列表。";
-    else _foot.text = @"仅列出系统允许读取的进程。\n— 表示权限受限或样本不足。";
+    else if (_frame.limited) _foot.text = @"当前只显示活动监视器自身。\n打开 ⋯ → 实时访问诊断查看来源状态。";
+    else _foot.text = [NSString stringWithFormat:@"实时：%lu 项有资源计数，%lu 项资源被拒。\n— 表示权限受限、样本不足或不可用。",
+                     (unsigned long)_frame.resources,(unsigned long)_frame.deniedResources];
     [self.tableView reloadData];
 }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section { return _rows.count; }

@@ -1,5 +1,42 @@
 // Compiled only into the simulator target and entered through a launch argument.
 // A real UIKit scene must already have produced two live samples.
+- (void)writeSmoke:(NSMutableDictionary *)checks {
+    for(NSString *key in checks.allKeys) checks[key]=[checks[key] boolValue]?@YES:@NO;
+    NSString *folder=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
+    [[NSJSONSerialization dataWithJSONObject:checks options:0 error:NULL]
+        writeToFile:[folder stringByAppendingPathComponent:@"AMSmoke.json"] atomically:YES];
+}
+- (void)waitSnapshotSmoke:(AMSnapshotController *)snapshot checks:(NSMutableDictionary *)checks remaining:(int)remaining {
+    if(snapshot.loading && remaining>0) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.2*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+            [self waitSnapshotSmoke:snapshot checks:checks remaining:remaining-1];
+        });
+        return;
+    }
+    checks[@"offlineRead"]=@(!snapshot.loading && snapshot.report.entries.count==3 &&
+                            snapshot.report.entries.firstObject.bytes.unsignedLongLongValue==163840);
+    checks[@"offlineDate"]=@([snapshot.report.recordedTime isEqualToString:@"2027-01-01T00:00:00+08:00"]);
+    checks[@"offlineSeparate"]=@(self.navigationController.topViewController==snapshot &&
+                                  _snapshotOpen && !_timer && !UIDevice.currentDevice.batteryMonitoringEnabled);
+    UISearchController *search=snapshot.navigationItem.searchController;
+    search.searchBar.text=@"22";
+    [snapshot updateSearchResultsForSearchController:search];
+    checks[@"offlineSearch"]=@(snapshot.visibleRows.count==1 && snapshot.visibleRows.firstObject.pid.intValue==22);
+    search.searchBar.text=@"";
+    [snapshot updateSearchResultsForSearchController:search];
+    [snapshot.view layoutIfNeeded];
+    UIGraphicsImageRenderer *renderer=[[UIGraphicsImageRenderer alloc] initWithSize:snapshot.view.bounds.size];
+    UIImage *image=[renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        [snapshot.view drawViewHierarchyInRect:snapshot.view.bounds afterScreenUpdates:YES];
+    }];
+    NSString *folder=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
+    [UIImagePNGRepresentation(image) writeToFile:[folder stringByAppendingPathComponent:@"Offline-Jetsam.png"] atomically:YES];
+    [self.navigationController popViewControllerAnimated:NO];
+    dispatch_async(dispatch_get_main_queue(),^{
+        checks[@"offlineReturnLive"]=@(!self->_snapshotOpen && self->_foreground && !self->_paused);
+        [self writeSmoke:checks];
+    });
+}
 - (void)runSmoke {
     if (_testing) return;
     _testing = YES;
@@ -8,6 +45,7 @@
     checks[@"realOwnRow"] = @(_frame.own.pid == NSProcessInfo.processInfo.processIdentifier &&
                              _frame.own.footprint > 0 && isfinite(_frame.own.cpu));
     checks[@"simulatorBounds"] = @(_rows.count == 1 && _frame.limited);
+    checks[@"sourceDiagnostic"] = @(_frame.listDiagnostics.length>0 && _frame.named==1 && _frame.resources==1);
     [self.tableView layoutIfNeeded];
     checks[@"visibleRow"] = @([self.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]] != nil);
     BOOL hasCoreSample = NO;
@@ -81,9 +119,19 @@
     checks[@"suspend"] = @(!_foreground && !_timer && !UIDevice.currentDevice.batteryMonitoringEnabled);
     [self setForeground:YES];
     checks[@"lowPower"] = @(AMEffectiveInterval(1,YES,NO)==5 && AMEffectiveInterval(1,YES,YES)==10);
-    // In Objective-C, comparisons can be boxed as integers rather than CFBoolean.
-    for (NSString *key in checks.allKeys) checks[key] = [checks[key] boolValue] ? @YES : @NO;
-    NSString *folder = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
-    NSString *file = [folder stringByAppendingPathComponent:@"AMSmoke.json"];
-    [[NSJSONSerialization dataWithJSONObject:checks options:0 error:NULL] writeToFile:file atomically:YES];
+    NSString *folder=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
+    NSURL *fixture=[NSURL fileURLWithPath:[folder stringByAppendingPathComponent:@"fixture-jetsam.ips"]];
+    NSString *payload=@"{\"bug_type\":\"298\"}\n{\"date\":\"2027-01-01T00:00:00+08:00\","
+        "\"memoryStatus\":{\"pageSize\":16384},\"processes\":[{\"name\":\"fixture-a\",\"pid\":11,\"rpages\":5},"
+        "{\"name\":\"fixture-b\",\"pid\":22,\"rpages\":10},{\"name\":\"no PID\"}]}";
+    BOOL stored=[[payload dataUsingEncoding:NSUTF8StringEncoding] writeToURL:fixture options:NSDataWritingAtomic error:NULL];
+    if(!stored) { checks[@"fixtureFile"]=@NO; [self writeSmoke:checks]; return; }
+    // Same chosen-document path used by the actual Files picker delegate.
+    [self documentPicker:nil didPickDocumentsAtURLs:@[fixture]];
+    UIViewController *top=self.navigationController.topViewController;
+    if(![top isKindOfClass:AMSnapshotController.class]) {
+        checks[@"offlineNavigation"]=@NO; [self writeSmoke:checks]; return;
+    }
+    checks[@"offlineNavigation"]=@YES;
+    [self waitSnapshotSmoke:(AMSnapshotController *)top checks:checks remaining:20];
 }

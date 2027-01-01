@@ -1,7 +1,7 @@
 name: Activity Monitor · iOS
 'on':
   push:
-    branches: [main]
+    branches: [main, feature/process-overview-b3]
   workflow_dispatch:
 
 permissions:
@@ -18,14 +18,18 @@ jobs:
           persist-credentials: false
       - name: Verify core math
         run: bash scripts/test.sh
-      - name: Build and validate iPhone package
+      - name: Test Apple process and Jetsam readers
+        run: bash scripts/test-apple.sh
+      - name: Build and validate iPhone packages
         run: bash scripts/build.sh device
-      - name: Save IPA, digest and original icon
+      - name: Save TIPA, IPA, Rootless DEB, digests and original icon
         uses: actions/upload-artifact@v7
         with:
           name: ActivityMonitor-iOS16-arm64
           path: |
+            dist/*.tipa
             dist/*.ipa
+            dist/*.deb
             dist/SHA256SUMS
             build/Activity-Icon.png
           if-no-files-found: error
