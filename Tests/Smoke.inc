@@ -1,0 +1,65 @@
+// Compiled only into the simulator target and entered through a launch argument.
+// A real UIKit scene must already have produced two live samples.
+- (void)runSmoke {
+    if (_testing) return;
+    _testing = YES;
+    NSMutableDictionary *checks = [NSMutableDictionary dictionary];
+    checks[@"twoSamples"] = @(_frame.timestamp > 0 && _received >= 2);
+    checks[@"realOwnRow"] = @(_frame.own.pid == NSProcessInfo.processInfo.processIdentifier &&
+                             _frame.own.footprint > 0 && isfinite(_frame.own.cpu));
+    checks[@"simulatorBounds"] = @(_rows.count == 1 && _frame.limited);
+    [self.tableView layoutIfNeeded];
+    checks[@"visibleRow"] = @([self.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]] != nil);
+    for (NSInteger i = 0; i<5; ++i) {
+        _dashboard.tabs.selectedSegmentIndex = i;
+        [_dashboard.tabs sendActionsForControlEvents:UIControlEventValueChanged];
+        checks[[NSString stringWithFormat:@"tab%ld",(long)i]] =
+             @(_dashboard.tabs.selectedSegmentIndex == i && _column == (i==AMMemory ? 2:1) &&
+               [_buttons[1].currentTitle containsString:i==AMDisk ? @"读取":@"CPU"]);
+    }
+    [UIApplication.sharedApplication sendAction:_showSearch.action to:_showSearch.target from:_showSearch forEvent:nil];
+    _search.text = @"no-match-9835";
+    [self searchBar:_search textDidChange:_search.text];
+    checks[@"filterEmpty"] = @(_searching && _rows.count==0);
+    _search.text = @(_frame.own.pid).stringValue;
+    [self searchBar:_search textDidChange:_search.text];
+    checks[@"filterPID"] = @(_rows.count==1);
+    _search.text = @"监视";
+    [self searchBar:_search textDidChange:_search.text];
+    checks[@"filterName"] = @(_rows.count==1);
+    [self toggleSearch];
+    checks[@"clearSearch"] = @(!_searching && !_search.text.length && _rows.count==_frame.processes.count);
+    AMFrame *live = _frame;
+    // Exercise the same sorting code with deliberately shuffled test values.
+    AMFrame *test = [AMFrame new];
+    AMProcess *little=[AMProcess new], *large=[AMProcess new], *missing=[AMProcess new];
+    little.name=@"A"; large.name=@"B"; missing.name=@"C";
+    little.pid=101; large.pid=202; missing.pid=303;
+    little.cpu=2; large.cpu=77;
+    test.own=large;
+    test.processes = @[missing,little,large];
+    _frame = test;
+    _dashboard.tabs.selectedSegmentIndex = AMCPU;
+    [_dashboard.tabs sendActionsForControlEvents:UIControlEventValueChanged];
+    checks[@"descending"] = @(_rows.firstObject==large && _rows.lastObject==missing);
+    [_buttons[1] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    checks[@"ascending"] = @(_rows.firstObject==little && _rows.lastObject==missing);
+    _frame = live;
+    [_dashboard.tabs sendActionsForControlEvents:UIControlEventValueChanged];
+    [self tableView:self.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+    checks[@"detail"] = @(self.navigationController.topViewController==_detail && _detail.process.pid==_frame.own.pid);
+    [self.navigationController popViewControllerAnimated:NO];
+    [UIApplication.sharedApplication sendAction:_pause.action to:_pause.target from:_pause forEvent:nil];
+    checks[@"pause"] = @(_paused && !_timer);
+    [self setIntervalChoice:1];
+    checks[@"pausedInterval"] = @(_paused && !_timer && _interval==1);
+    [UIApplication.sharedApplication sendAction:_pause.action to:_pause.target from:_pause forEvent:nil];
+    checks[@"resume"] = @(!_paused && _foreground);
+    [self setForeground:NO];
+    checks[@"suspend"] = @(!_foreground && !_timer && !UIDevice.currentDevice.batteryMonitoringEnabled);
+    [self setForeground:YES];
+    checks[@"lowPower"] = @(AMEffectiveInterval(1,YES,NO)==5 && AMEffectiveInterval(1,YES,YES)==10);
+    NSString *folder = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
+    NSString *file = [folder stringByAppendingPathComponent:@"AMSmoke.json"];
+    [[NSJSONSerialization dataWithJSONObject:checks options:0 error:nil] writeToFile:file atomically:YES];
+}

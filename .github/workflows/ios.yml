@@ -1,0 +1,42 @@
+name: Activity Monitor · iOS
+'on':
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ARM64 IPA and UIKit checks
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify core math
+        run: bash scripts/test.sh
+      - name: Build and validate iPhone package
+        run: bash scripts/build.sh device
+      - name: Save IPA, digest and original icon
+        uses: actions/upload-artifact@v7
+        with:
+          name: ActivityMonitor-iOS16-arm64
+          path: |
+            dist/*.ipa
+            dist/SHA256SUMS
+            build/Activity-Icon.png
+          if-no-files-found: error
+          retention-days: 14
+      - name: Install simulator app and exercise the main screen
+        run: bash scripts/simulator.sh
+      - name: Save simulator checks
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ActivityMonitor-Simulator
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14
