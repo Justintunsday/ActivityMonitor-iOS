@@ -35,7 +35,7 @@ NSString *AMScope(AMFrame *frame, AMPage page) {
 #if TARGET_OS_SIMULATOR
             return @"模拟器宿主 CPU";
 #else
-            return frame.cores ? [NSString stringWithFormat:@"整机 CPU · %lu 核",(unsigned long)frame.cores] : @"整机 CPU 不可用";
+            return frame.coreBusy.count ? [NSString stringWithFormat:@"整机 CPU · %lu 核",(unsigned long)frame.coreBusy.count] : @"整机 CPU 不可用";
 #endif
         case AMMemory: return @"本应用内存占用";
         case AMEnergy: return @"设备电量";
@@ -134,10 +134,53 @@ typedef struct { double first[5], second[5]; } AMPoint;
 }
 @end
 
+// Logical indices only: do not infer capacity or efficiency clusters from their order.
+@interface AMCoreMeter : UIView
+- (void)showIndex:(NSUInteger)index busy:(double)value;
+@end
+@implementation AMCoreMeter {
+    UILabel *_index, *_reading;
+    UIProgressView *_bar;
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self=[super initWithFrame:frame])) {
+        _index = AMLabel(12,UIFontWeightMedium,UIColor.secondaryLabelColor,NO);
+        _reading = AMLabel(12,UIFontWeightMedium,UIColor.labelColor,YES);
+        _reading.textAlignment = NSTextAlignmentRight;
+        _bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+        _bar.progressTintColor = AMTeal();
+        _bar.trackTintColor = UIColor.tertiarySystemFillColor;
+        [self addSubview:_index]; [self addSubview:_bar]; [self addSubview:_reading];
+        self.isAccessibilityElement = YES;
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat width = self.bounds.size.width;
+    _index.frame = CGRectMake(0,0,42,30);
+    _bar.frame = CGRectMake(44,13,MAX(1,width-97),4);
+    _reading.frame = CGRectMake(width-50,0,50,30);
+}
+- (void)showIndex:(NSUInteger)index busy:(double)value {
+    _index.text = [NSString stringWithFormat:@"核心 %lu",(unsigned long)index+1];
+    _reading.text = AMPercent(value);
+    _bar.hidden = !isfinite(value);
+    _bar.progress = isfinite(value) ? (float)(value/100.0) : 0;
+    self.accessibilityLabel = _index.text;
+    self.accessibilityValue = isfinite(value) ? _reading.text : @"样本不足";
+}
+@end
+
 @implementation AMDashboard {
     UIView *_card;
     UILabel *_title, *_rate, *_value, *_left, *_right, *_caption;
     AMChart *_chart;
+    UIView *_corePanel;
+    UIImageView *_coreChevron;
+    NSMutableArray<AMCoreMeter *> *_meters;
+    NSArray<NSNumber *> *_busy;
+    BOOL _chosen, _open;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self=[super initWithFrame:frame])) {
@@ -167,6 +210,22 @@ typedef struct { double first[5], second[5]; } AMPoint;
         _caption = AMLabel(12,UIFontWeightRegular,UIColor.secondaryLabelColor,NO);
         _caption.numberOfLines = 2;
         [self addSubview:_caption];
+        _meters = [NSMutableArray array];
+        _corePanel = [UIView new];
+        _corePanel.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+        _corePanel.layer.cornerRadius = 15;
+        _corePanel.layer.cornerCurve = kCACornerCurveContinuous;
+        _corePanel.hidden = YES;
+        _coreToggle = [UIButton buttonWithType:UIButtonTypeSystem];
+        _coreToggle.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+        _coreToggle.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+        _coreToggle.accessibilityIdentifier = @"cores.toggle";
+        [_corePanel addSubview:_coreToggle];
+        _coreChevron = [UIImageView new];
+        _coreChevron.contentMode = UIViewContentModeScaleAspectFit;
+        _coreChevron.tintColor = AMTeal();
+        [_corePanel addSubview:_coreChevron];
+        [self addSubview:_corePanel];
     }
     return self;
 }
@@ -182,6 +241,46 @@ typedef struct { double first[5], second[5]; } AMPoint;
     _left.frame = CGRectMake(14,102,w*.53,22);
     _right.frame = CGRectMake(14+w*.53,102,w*.47,22);
     _caption.frame = CGRectMake(19,192,full-6,36);
+    _corePanel.frame = CGRectMake(16,232,full,self.preferredHeight-232);
+    _coreToggle.frame = CGRectMake(14,0,w,44);
+    _coreChevron.frame = CGRectMake(full-30,14,16,16);
+    CGFloat cellWidth = (w-18)/2;
+    for (NSUInteger i=0; i<_meters.count; ++i) {
+        _meters[i].frame = CGRectMake(14+(i%2)*(cellWidth+18),41+30*(i/2),cellWidth,30);
+    }
+}
+- (BOOL)coresExpanded {
+    return !_corePanel.hidden && (_chosen ? _open : _busy.count <= 8);
+}
+- (CGFloat)preferredHeight {
+    if (_corePanel.hidden) return 232;
+    return 232 + 44 + (self.coresExpanded ? 9 + ((_busy.count+1)/2)*30 : 0);
+}
+- (void)toggleCores {
+    if (_corePanel.hidden) return;
+    _open = !self.coresExpanded;
+    _chosen = YES;
+    [self updateCores];
+}
+- (void)updateCores {
+    _corePanel.hidden = _tabs.selectedSegmentIndex != AMCPU || !_busy.count;
+    if (_corePanel.hidden) return;
+    BOOL open = self.coresExpanded;
+    NSString *title = [NSString stringWithFormat:@"各核心负载 · %lu 核",(unsigned long)_busy.count];
+    [_coreToggle setTitle:title forState:UIControlStateNormal];
+    _coreToggle.accessibilityValue = open ? @"已展开" : @"已收起";
+    _coreChevron.image = [UIImage systemImageNamed:open ? @"chevron.up" : @"chevron.down"];
+    NSUInteger count = open ? _busy.count : 0;
+    while (_meters.count < count) {
+        AMCoreMeter *meter = [[AMCoreMeter alloc] initWithFrame:CGRectZero];
+        [_meters addObject:meter];
+        [_corePanel addSubview:meter];
+    }
+    for (NSUInteger i=0; i<_meters.count; ++i) {
+        _meters[i].hidden = i>=count;
+        if (i<count) [_meters[i] showIndex:i busy:_busy[i].doubleValue];
+    }
+    [self setNeedsLayout];
 }
 - (void)append:(AMFrame *)frame {
     AMPoint p = {{frame.load.user, frame.own.footprint, frame.battery, frame.own.readRate, frame.networkIn},
@@ -194,6 +293,8 @@ typedef struct { double first[5], second[5]; } AMPoint;
 }
 - (void)display:(AMFrame *)frame paused:(BOOL)paused interval:(double)seconds {
     AMPage page = (AMPage)_tabs.selectedSegmentIndex;
+    _busy = frame.coreBusy;
+    [self updateCores];
     _chart.page = page;
     [_chart setNeedsDisplay];
     _rate.text = paused ? @"已暂停" : [NSString stringWithFormat:@"每 %.0f 秒 · 最近 60 次",seconds];

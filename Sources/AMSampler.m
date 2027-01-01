@@ -210,7 +210,10 @@ static NSArray<AMProcess *> *AMVisibleRows(AMFrame *frame, BOOL *denied) {
     frame.timestamp = NSProcessInfo.processInfo.systemUptime;
     frame.physicalMemory = NSProcessInfo.processInfo.physicalMemory;
     AMTicks now = AMReadHost(frame);
-    frame.cores = now.count;
+    // Reuse the host snapshot. Expanding the grid never collects another sample.
+    NSMutableArray *perCore = [NSMutableArray arrayWithCapacity:now.count];
+    for (size_t i=0; i<now.count; ++i) [perCore addObject:@(AMCoreBusy(&now,&_ticks,i))];
+    frame.coreBusy = perCore;
     frame.load = AMHostLoad(&now, &_ticks);
     _ticks = now;
     NSDictionary *ports = AMInterfaces();

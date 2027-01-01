@@ -14,6 +14,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
         assert ".." not in PurePosixPath(path).parts
         assert not path.endswith((".dylib", ".framework/", ".mobileprovision", ".xpc/", ".inc", ".m"))
     info = plistlib.loads(z.read(base + "Info.plist"))
+    assert info["CFBundleVersion"] == "2"
     assert info["MinimumOSVersion"] == "16.0" and info["CFBundleExecutable"] == "ActivityMonitor"
     assert info["CFBundleIdentifier"] == "io.github.justintunsday.ActivityMonitor"
     assert not plistlib.loads(z.read(base + "PrivacyInfo.xcprivacy"))["NSPrivacyTracking"]

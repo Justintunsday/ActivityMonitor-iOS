@@ -17,13 +17,22 @@ int main(void) {
     AMTicks b = { .count = 2, .core = {{11, 11, 1, 81}, {63, 11, 17, 24}} };
     AMLoad load = AMHostLoad(&b, &a);
     assert(load.busy == 50 && load.user == 40 && load.system == 10);
+    assert(AMCoreBusy(&b,&a,0)==20 && AMCoreBusy(&b,&a,1)==80);
+    assert(isnan(AMCoreBusy(&b,&a,2)) && isnan(AMCoreBusy(NULL,&a,0)));
+    assert(isnan(AMCoreBusy(&b,&b,0)) && isnan(AMCoreBusy(&a,&b,1)));
+    AMTicks uneven = b;
+    uneven.core[0].idle += 200;
+    assert(AMHostLoad(&uneven,&a).busy == 25); // weighted by actual ticks, not per-core mean
+    assert(AMCoreBusy(&uneven,&a,1)==80);
+    uneven.core[1] = a.core[1];
+    assert(isnan(AMCoreBusy(&uneven,&a,1)) && isfinite(AMCoreBusy(&uneven,&a,0)));
     assert(isnan(AMHostLoad(&a,&a).busy));
     assert(isnan(AMHostLoad(&a,&b).busy));
     assert(isnan(AMHostLoad(&b,NULL).busy));
     b.count = 1;
-    assert(isnan(AMHostLoad(&b,&a).busy));
+    assert(isnan(AMHostLoad(&b,&a).busy) && isnan(AMCoreBusy(&b,&a,0)));
     b.count = a.count = AMMaxCores+1;
-    assert(isnan(AMHostLoad(&b,&a).busy));
+    assert(isnan(AMHostLoad(&b,&a).busy) && isnan(AMCoreBusy(&b,&a,0)));
     assert(AMCompare(NAN,4,true)>0 && AMCompare(NAN,4,false)>0 && AMCompare(NAN,NAN,false)==0);
     assert(AMCompare(5,1,true)>0 && AMCompare(5,1,false)<0);
     assert(AMEffectiveInterval(1,true,false)==5 && AMEffectiveInterval(1,false,true)==10);

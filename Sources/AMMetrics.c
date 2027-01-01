@@ -15,21 +15,39 @@ double AMUsage(uint64_t user, uint64_t system, uint64_t lastUser, uint64_t lastS
     return 100.0 * ((double)(user - lastUser) + (double)(system - lastSystem)) / (double)(now - lastTime);
 }
 
+typedef struct { uint64_t user, system, idle; } AMDelta;
+static bool AMReadDelta(const AMTicks *n, const AMTicks *o, size_t index, AMDelta *out) {
+    if (!n || !o || n->count != o->count || index >= n->count || n->count > AMMaxCores) return false;
+    AMCore a = n->core[index], b = o->core[index];
+    if (a.user<b.user || a.nice<b.nice || a.system<b.system || a.idle<b.idle) return false;
+    *out = (AMDelta){(uint64_t)(a.user-b.user) + (a.nice-b.nice), a.system-b.system, a.idle-b.idle};
+    return true;
+}
+
+static AMLoad AMPercentages(AMDelta d) {
+    double total = (double)(d.user+d.system+d.idle);
+    if (total == 0) return (AMLoad){NAN, NAN, NAN};
+    return (AMLoad){100.0*(d.user+d.system)/total, 100.0*d.user/total, 100.0*d.system/total};
+}
+
+double AMCoreBusy(const AMTicks *current, const AMTicks *previous, size_t index) {
+    AMDelta d;
+    return AMReadDelta(current,previous,index,&d) ? AMPercentages(d).busy : NAN;
+}
+
 AMLoad AMHostLoad(const AMTicks *current, const AMTicks *previous) {
+    // Sum the actual deltas. Averaging percentages overweights cores with fewer ticks.
     const AMLoad missing = {NAN, NAN, NAN};
-    if (!current || !previous || !current->count || current->count > AMMaxCores ||
-        current->count != previous->count) return missing;
-    uint64_t user = 0, system = 0, idle = 0;
+    if (!current || !current->count || current->count > AMMaxCores) return missing;
+    AMDelta total = {0};
     for (size_t i=0; i < current->count; i++) {
-        const AMCore n=current->core[i], o=previous->core[i];
-        if (n.user<o.user || n.nice<o.nice || n.system<o.system || n.idle<o.idle) return missing;
-        user += (uint64_t)(n.user-o.user) + (n.nice-o.nice);
-        system += n.system-o.system;
-        idle += n.idle-o.idle;
+        AMDelta d;
+        if (!AMReadDelta(current,previous,i,&d)) return missing;
+        total.user += d.user;
+        total.system += d.system;
+        total.idle += d.idle;
     }
-    const double total = (double)(user+system+idle);
-    if (total == 0) return missing;
-    return (AMLoad){100.0*(user+system)/total, 100.0*user/total, 100.0*system/total};
+    return AMPercentages(total);
 }
 
 int AMCompare(double a, double b, bool ascending) {

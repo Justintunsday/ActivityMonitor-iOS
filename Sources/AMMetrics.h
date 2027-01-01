@@ -13,5 +13,6 @@ double AMRate(uint64_t now, uint64_t before, double seconds);
 double AMUsage(uint64_t user, uint64_t system, uint64_t lastUser, uint64_t lastSystem,
                uint64_t now, uint64_t lastTime, uint64_t birth, uint64_t lastBirth);
 AMLoad AMHostLoad(const AMTicks *current, const AMTicks *previous);
+double AMCoreBusy(const AMTicks *current, const AMTicks *previous, size_t index);
 int AMCompare(double a, double b, bool ascending);
 double AMEffectiveInterval(double requested, bool lowPower, bool hot);

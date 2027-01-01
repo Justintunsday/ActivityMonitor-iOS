@@ -10,12 +10,34 @@
     checks[@"simulatorBounds"] = @(_rows.count == 1 && _frame.limited);
     [self.tableView layoutIfNeeded];
     checks[@"visibleRow"] = @([self.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]] != nil);
+    BOOL hasCoreSample = NO;
+    for (NSNumber *sample in _frame.coreBusy) {
+        if (isfinite(sample.doubleValue) && sample.doubleValue>=0 && sample.doubleValue<=100) hasCoreSample = YES;
+    }
+    checks[@"liveCores"] = @(hasCoreSample && _frame.coreBusy.count <= AMMaxCores);
+    if (_dashboard.coresExpanded) [_dashboard.coreToggle sendActionsForControlEvents:UIControlEventTouchUpInside];
+    CGFloat collapsedHeight = self.tableView.tableHeaderView.bounds.size.height;
+    checks[@"collapseCores"] = @(!_dashboard.coresExpanded && collapsedHeight==276);
+    [_dashboard.coreToggle sendActionsForControlEvents:UIControlEventTouchUpInside];
+    CGFloat expandedHeight = self.tableView.tableHeaderView.bounds.size.height;
+    checks[@"expandCores"] = @(_dashboard.coresExpanded && expandedHeight>collapsedHeight &&
+        fabs(expandedHeight - (285 + ((_frame.coreBusy.count+1)/2)*30))<1);
+    // Also exercise the 375 pt viewport if this runner only ships larger devices.
+    AMDashboard *compact = [[AMDashboard alloc] initWithFrame:CGRectMake(0,0,375,232)];
+    [compact display:_frame paused:NO interval:2];
+    if (!compact.coresExpanded) [compact toggleCores];
+    compact.frame = CGRectMake(0,0,375,compact.preferredHeight);
+    [compact layoutIfNeeded];
+    CGRect button = [compact.coreToggle convertRect:compact.coreToggle.bounds toView:compact];
+    checks[@"SELayout"] = @(CGRectContainsRect(compact.bounds,button) &&
+        button.size.height>=44 && compact.preferredHeight==expandedHeight);
     for (NSInteger i = 0; i<5; ++i) {
         _dashboard.tabs.selectedSegmentIndex = i;
         [_dashboard.tabs sendActionsForControlEvents:UIControlEventValueChanged];
         checks[[NSString stringWithFormat:@"tab%ld",(long)i]] =
              @(_dashboard.tabs.selectedSegmentIndex == i && _column == (i==AMMemory ? 2:1) &&
-               [_buttons[1].currentTitle containsString:i==AMDisk ? @"读取":@"CPU"]);
+               [_buttons[1].currentTitle containsString:i==AMDisk ? @"读取":@"CPU"] &&
+               _dashboard.coresExpanded == (i==AMCPU));
     }
     [UIApplication.sharedApplication sendAction:_showSearch.action to:_showSearch.target from:_showSearch forEvent:nil];
     _search.text = @"no-match-9835";
@@ -59,7 +81,9 @@
     checks[@"suspend"] = @(!_foreground && !_timer && !UIDevice.currentDevice.batteryMonitoringEnabled);
     [self setForeground:YES];
     checks[@"lowPower"] = @(AMEffectiveInterval(1,YES,NO)==5 && AMEffectiveInterval(1,YES,YES)==10);
+    // In Objective-C, comparisons can be boxed as integers rather than CFBoolean.
+    for (NSString *key in checks.allKeys) checks[key] = [checks[key] boolValue] ? @YES : @NO;
     NSString *folder = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
     NSString *file = [folder stringByAppendingPathComponent:@"AMSmoke.json"];
-    [[NSJSONSerialization dataWithJSONObject:checks options:0 error:nil] writeToFile:file atomically:YES];
+    [[NSJSONSerialization dataWithJSONObject:checks options:0 error:NULL] writeToFile:file atomically:YES];
 }

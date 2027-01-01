@@ -58,6 +58,7 @@
     [self.tableView registerClass:AMProcessCell.class forCellReuseIdentifier:@"process"];
     _dashboard = [[AMDashboard alloc] initWithFrame:CGRectMake(0,0,self.tableView.bounds.size.width,232)];
     [_dashboard.tabs addTarget:self action:@selector(selectTab) forControlEvents:UIControlEventValueChanged];
+    [_dashboard.coreToggle addTarget:self action:@selector(toggleCores) forControlEvents:UIControlEventTouchUpInside];
     self.tableView.tableHeaderView = _dashboard;
     _foot = [[UILabel alloc] initWithFrame:CGRectMake(0,0,self.tableView.bounds.size.width,63)];
     _foot.textAlignment = NSTextAlignmentCenter;
@@ -113,13 +114,21 @@
         [center addObserver:self selector:@selector(powerChanged:) name:name object:nil];
     }
 }
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    CGFloat width = self.tableView.bounds.size.width;
-    if (fabs(_dashboard.bounds.size.width - width)>0.5) {
-        _dashboard.frame = CGRectMake(0,0,width,232);
+- (void)fitDashboard {
+    CGFloat width = self.tableView.bounds.size.width, height = _dashboard.preferredHeight;
+    if (width > 0 && (fabs(_dashboard.bounds.size.width - width)>.5 || fabs(_dashboard.bounds.size.height-height)>.5)) {
+        _dashboard.frame = CGRectMake(0,0,width,height);
         self.tableView.tableHeaderView = _dashboard;
     }
+}
+- (void)toggleCores {
+    [_dashboard toggleCores];
+    [self fitDashboard];
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self fitDashboard];
+    CGFloat width = self.tableView.bounds.size.width;
     CGFloat w = width - 51;
     _count.frame = CGRectMake(18,2,width-36,19);
     _buttons[0].frame = CGRectMake(18,18,w*.46,32);
@@ -255,6 +264,7 @@
     if (!_dashboard) return;
     AMPage page = (AMPage)_dashboard.tabs.selectedSegmentIndex;
     [_dashboard display:_frame paused:_paused interval:[self effectiveInterval]];
+    [self fitDashboard];
     NSString *query = [_search.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     NSMutableArray<AMProcess *> *filtered = [NSMutableArray array];
     for (AMProcess *p in _frame.processes) {

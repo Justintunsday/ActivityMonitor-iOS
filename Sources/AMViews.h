@@ -11,6 +11,10 @@ NSString *AMThermal(void);
 
 @interface AMDashboard : UIView
 @property(nonatomic,readonly) UISegmentedControl *tabs;
+@property(nonatomic,readonly) UIButton *coreToggle;
+@property(nonatomic,readonly) CGFloat preferredHeight;
+@property(nonatomic,readonly) BOOL coresExpanded;
+- (void)toggleCores;
 - (void)append:(AMFrame *)frame;
 - (void)markGap;
 - (void)display:(AMFrame *)frame paused:(BOOL)paused interval:(double)seconds;

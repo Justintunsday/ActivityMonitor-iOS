@@ -16,7 +16,7 @@
 @property(nonatomic,copy) NSString *scope;
 @property(nonatomic) AMLoad load;
 @property(nonatomic) double freePagesBytes, physicalMemory, networkIn, networkOut, battery, timestamp;
-@property(nonatomic) NSUInteger cores;
+@property(nonatomic,copy) NSArray<NSNumber *> *coreBusy;
 @property(nonatomic) NSInteger batteryState;
 @property(nonatomic) BOOL limited;
 @end

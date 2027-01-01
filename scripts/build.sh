@@ -28,7 +28,7 @@ xcrun vtool -show-build "$app/ActivityMonitor"
 xcrun lipo -archs "$app/ActivityMonitor"
 printf '%s\n' "$app" > "$out/bundle.txt"
 if [[ "$mode" == device ]]; then
-  name='ActivityMonitor-0.1.0-iOS16-arm64.ipa'
+  name='ActivityMonitor-0.1.0-b2-iOS16-arm64.ipa'
   (cd "$work" && COPYFILE_DISABLE=1 /usr/bin/zip -q -r -X "$name" Payload)
   mkdir -p dist
   mv "$work/$name" "dist/$name"
